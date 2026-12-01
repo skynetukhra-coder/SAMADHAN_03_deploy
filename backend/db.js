@@ -17,19 +17,29 @@ async function getPool() {
   if (pool) return pool;
 
   try {
-    // First establish a connection without a database to ensure we can create it
-    const connection = await mysql.createConnection({
-      host: dbConfig.host,
-      port: dbConfig.port,
-      user: dbConfig.user,
-      password: dbConfig.password
-    });
+    // Try connecting directly to the target database first (Hostinger/shared MySQL often forbids CREATE DATABASE)
+    const directPool = mysql.createPool(dbConfig);
+    try {
+      const testConn = await directPool.getConnection();
+      testConn.release();
+      pool = directPool;
+    } catch (directErr) {
+      await directPool.end().catch(() => {});
+      if (directErr.code === 'ER_BAD_DB_ERROR' || directErr.errno === 1049) {
+        const connection = await mysql.createConnection({
+          host: dbConfig.host,
+          port: dbConfig.port,
+          user: dbConfig.user,
+          password: dbConfig.password
+        });
+        await connection.query(`CREATE DATABASE IF NOT EXISTS \`${dbConfig.database}\``);
+        await connection.end();
+        pool = mysql.createPool(dbConfig);
+      } else {
+        throw directErr;
+      }
+    }
 
-    await connection.query(`CREATE DATABASE IF NOT EXISTS \`${dbConfig.database}\``);
-    await connection.end();
-
-    // Create the pool
-    pool = mysql.createPool(dbConfig);
     console.log('MySQL Connection Pool created successfully.');
     
     // Initialize database tables
