@@ -34,10 +34,10 @@ app.use('/api', (req, res) => {
   res.status(404).json({ error: 'API endpoint not found' });
 });
 
-// Serve static assets in production (check local dist, then frontend/dist, then parent dist)
+// Serve static assets in production (prefer fresh frontend/dist build, then local dist, then parent dist)
 const distCandidates = [
-  path.join(__dirname, 'dist'),
   path.join(__dirname, '../frontend/dist'),
+  path.join(__dirname, 'dist'),
   path.join(__dirname, '../dist')
 ];
 const distPath = distCandidates.find(p => fs.existsSync(path.join(p, 'index.html'))) || distCandidates[0];

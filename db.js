@@ -154,6 +154,7 @@ async function initializeDb() {
         SERVICE_PENSION VARCHAR(100),
         SERVICE_ACCOUNTS VARCHAR(100),
         SERVICE_GPF VARCHAR(100),
+        SERVICE_WORKSHOP VARCHAR(100),
         TABLE_PENSION VARCHAR(50),
         TABLE_ACCOUNTS VARCHAR(50),
         TABLE_GPF VARCHAR(50),
@@ -190,6 +191,7 @@ async function initializeDb() {
 
     // Safe migration: Add missing columns to existing details table if any
     const detailColumns = [
+      ['SERVICE_WORKSHOP', 'VARCHAR(100)'],
       ['PNSNR_NAME', 'VARCHAR(255)'],
       ['PNSNR_DESIGNATION', 'VARCHAR(255)'],
       ['DEPTT', 'VARCHAR(255)'],
