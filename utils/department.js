@@ -23,10 +23,13 @@ const COMPLETED_STATUSES = ['Completed', 'Resolved', 'Closed'];
 /**
  * Compute overall token/entry status from active service column values.
  */
-function computeOverallStatus(servicePension, serviceAccounts, serviceGpf) {
-  const active = [servicePension, serviceAccounts, serviceGpf].filter(Boolean);
+function computeOverallStatus(servicePension, serviceAccounts, serviceGpf, serviceWorkshop = null) {
+  const active = [servicePension, serviceAccounts, serviceGpf, serviceWorkshop].filter(Boolean);
   if (active.length === 0) return 'Pending';
-  if (active.every(s => COMPLETED_STATUSES.includes(s))) return 'Resolved';
+  if (active.every(s => COMPLETED_STATUSES.includes(s))) {
+    const isWorkshopOnly = Boolean(serviceWorkshop) && !servicePension && !serviceAccounts && !serviceGpf;
+    return isWorkshopOnly ? 'Completed' : 'Resolved';
+  }
   if (active.some(s => s === 'In Progress')) return 'In Progress';
   return 'Pending';
 }
