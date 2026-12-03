@@ -55,12 +55,16 @@ router.get('/by-psa', async (req, res) => {
       `SELECT 
          id AS entry_id,
          TOKEN_NO AS token_number, 
+         PSA_NAME AS psa_name,
+         PSA_CODE AS psa_code,
+         ADDRESS AS address,
          REPRESENTATIVE_NAME AS rep_name, 
          MOBILE AS mobile, 
          EMAIL AS email, 
          SERVICE_PENSION AS service_pension, 
          SERVICE_ACCOUNTS AS service_accounts, 
          SERVICE_GPF AS service_gpf, 
+         SERVICE_WORKSHOP AS service_workshop,
          STATUS AS status, 
          CREATED_AT AS created_at,
          PNSNR_NAME AS pnsnr_name,
@@ -92,6 +96,7 @@ router.get('/by-psa', async (req, res) => {
           service_pension: r.service_pension,
           service_accounts: r.service_accounts,
           service_gpf: r.service_gpf,
+          service_workshop: r.service_workshop,
           status: r.status,
           created_at: r.created_at,
           entry_count: 0
@@ -146,11 +151,51 @@ router.get('/by-psa', async (req, res) => {
     const lastNum = maxTokenRow[0]?.maxNum || 0;
     const nextTokenNumber = 'TKN' + String(lastNum + 1).padStart(3, '0');
 
+    const [masterRows] = await db.query(
+      `SELECT PSA_NAME, PSA_CODE, ADDRESS
+       FROM ddo_master
+       WHERE ${whereClause}
+       LIMIT 1`,
+      params
+    );
+
+    const addressesSet = new Map();
+    for (const r of rows) {
+      const addr = (r.address || '').trim();
+      if (addr && !addressesSet.has(addr.toLowerCase())) {
+        addressesSet.set(addr.toLowerCase(), addr);
+      }
+    }
+    if (masterRows.length > 0) {
+      const masterAddr = (masterRows[0].ADDRESS || '').trim();
+      if (masterAddr && !addressesSet.has(masterAddr.toLowerCase())) {
+        addressesSet.set(masterAddr.toLowerCase(), masterAddr);
+      }
+    }
+    const addresses = Array.from(addressesSet.values());
+    const latestAddress = addresses[0] || '';
+    const matchedDdo = masterRows.length > 0
+      ? {
+          psa_name: (masterRows[0].PSA_NAME || '').trim(),
+          psa_code: (masterRows[0].PSA_CODE || '').trim(),
+          address: latestAddress || (masterRows[0].ADDRESS || '').trim()
+        }
+      : rows.length > 0
+        ? {
+            psa_name: (rows[0].psa_name || '').trim(),
+            psa_code: (rows[0].psa_code || '').trim(),
+            address: latestAddress
+          }
+        : null;
+
     res.json({
       tokens: groupedTokens,
       all_entries: rows,
       representatives,
-      next_token_number: nextTokenNumber
+      next_token_number: nextTokenNumber,
+      latest_address: latestAddress,
+      addresses,
+      matched_ddo: matchedDdo
     });
   } catch (err) {
     console.error('Error fetching tokens by PSA:', err);
@@ -366,6 +411,7 @@ router.get('/in-progress', requireAuth, requireRole('USER', 'BO', 'AAO', 'ADMIN'
         SERVICE_PENSION,
         SERVICE_ACCOUNTS,
         SERVICE_GPF,
+        SERVICE_WORKSHOP,
         TABLE_PENSION,
         TABLE_ACCOUNTS,
         TABLE_GPF
@@ -448,6 +494,7 @@ router.get('/admin-list', requireAuth, requireRole('ADMIN'), async (req, res) =>
         SERVICE_PENSION,
         SERVICE_ACCOUNTS,
         SERVICE_GPF,
+        SERVICE_WORKSHOP,
         TABLE_PENSION,
         TABLE_ACCOUNTS,
         TABLE_GPF,
@@ -506,6 +553,7 @@ router.get('/assigned-list', requireAuth, requireRole('BO', 'ADMIN'), async (req
         SERVICE_PENSION,
         SERVICE_ACCOUNTS,
         SERVICE_GPF,
+        SERVICE_WORKSHOP,
         ${tblCol} AS table_no,
         ${svcCol} AS status,
         ${boCol} AS bo_name,
@@ -653,6 +701,7 @@ router.get('/table/:tableNumber', requireAuth, requireRole('AAO', 'ADMIN'), asyn
         SERVICE_PENSION,
         SERVICE_ACCOUNTS,
         SERVICE_GPF,
+        SERVICE_WORKSHOP,
         ${svcCol} AS status,
         ${tblCol} AS allocated_table,
         ${remCol} AS remarks,
@@ -866,7 +915,7 @@ router.post('/update-status', requireAuth, requireRole('AAO', 'ADMIN'), async (r
         if (isCompleted) setClauses.push('COMPLETED_AT_GPF = NOW()');
       }
 
-      const nextOverall = computeOverallStatus(nextPension, nextAccounts, nextGpf);
+      const nextOverall = computeOverallStatus(nextPension, nextAccounts, nextGpf, entry.SERVICE_WORKSHOP);
       setClauses.push('STATUS = ?');
       params.push(nextOverall, entry.id);
 
