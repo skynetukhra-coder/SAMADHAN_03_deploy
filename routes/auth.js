@@ -44,6 +44,35 @@ async function ensurePensionCaseExists(conn, {
   }
 }
 
+// Helper: persist new DDO/Code/Address or updated Address into ddo_master
+async function ensureDdoMasterSaved(conn, { psa_ddo, psa_ddo_code, address }) {
+  const cleanName = (psa_ddo || '').trim();
+  const cleanCode = (psa_ddo_code || '').trim().toUpperCase();
+  const cleanAddress = (address || '').trim();
+  if (!cleanName && !cleanCode) return;
+
+  if (cleanCode) {
+    await conn.query(
+      `INSERT INTO ddo_master (PSA_CODE, PSA_NAME, ADDRESS)
+       VALUES (?, ?, ?)
+       ON DUPLICATE KEY UPDATE
+         PSA_NAME = COALESCE(NULLIF(VALUES(PSA_NAME), ''), PSA_NAME),
+         ADDRESS = COALESCE(NULLIF(VALUES(ADDRESS), ''), ADDRESS)`,
+      [cleanCode, cleanName || cleanCode, cleanAddress || null]
+    );
+    return;
+  }
+
+  if (cleanAddress) {
+    await conn.query(
+      `UPDATE ddo_master
+       SET ADDRESS = ?
+       WHERE UPPER(TRIM(PSA_NAME)) = UPPER(?)`,
+      [cleanAddress, cleanName]
+    );
+  }
+}
+
 // 1. REGISTER
 router.post('/register', async (req, res) => {
   const {
@@ -67,6 +96,9 @@ router.post('/register', async (req, res) => {
   const wantsPension = servicesArr.includes('PENSION');
   const wantsAccounts = servicesArr.includes('ACCOUNTS');
   const wantsGpf = servicesArr.includes('GPF');
+  const wantsWorkshop = servicesArr.includes('WORKSHOP');
+  const primaryService = servicesArr.find(s => s !== 'WORKSHOP') || servicesArr[0];
+  const formatCategory = (s) => (s === 'GPF' ? 'GPF' : s.charAt(0) + s.slice(1).toLowerCase());
 
   try {
     if (token_mode === 'existing' && selected_token && selected_token !== 'NEW') {
@@ -114,21 +146,22 @@ router.post('/register', async (req, res) => {
         const svcPension = wantsPension ? (penAlloc.table ? 'In Progress' : 'Pending') : null;
         const svcAccounts = wantsAccounts ? (accAlloc.table ? 'In Progress' : 'Pending') : null;
         const svcGpf = wantsGpf ? (gpfAlloc.table ? 'In Progress' : 'Pending') : null;
-        const overallStatus = computeOverallStatus(svcPension, svcAccounts, svcGpf);
+        const svcWorkshop = wantsWorkshop ? 'Completed' : null;
+        const overallStatus = computeOverallStatus(svcPension, svcAccounts, svcGpf, svcWorkshop);
 
         await conn.query(
           `INSERT INTO details (
             TOKEN_NO, PSA_NAME, PSA_CODE, ADDRESS, REPRESENTATIVE_NAME, MOBILE, EMAIL,
-            SERVICE_PENSION, SERVICE_ACCOUNTS, SERVICE_GPF,
+            SERVICE_PENSION, SERVICE_ACCOUNTS, SERVICE_GPF, SERVICE_WORKSHOP,
             TABLE_PENSION, TABLE_ACCOUNTS, TABLE_GPF,
             BO_PENSION, BO_ACCOUNTS, BO_GPF,
             ALLOCATED_AT_PENSION, ALLOCATED_AT_ACCOUNTS, ALLOCATED_AT_GPF,
             STATUS,
             PNSNR_NAME, PNSNR_DESIGNATION, DEPTT, SECN, CHG, APP_NO, FILE_ID, RETURN_DATE, PNSN_CLASS, CASE_STATUS
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           [
             normalizedTokenNo, psa_ddo, psa_ddo_code || null, address || null, rep_name, String(mobile).trim(), email,
-            svcPension, svcAccounts, svcGpf,
+            svcPension, svcAccounts, svcGpf, svcWorkshop,
             penAlloc.table, accAlloc.table, gpfAlloc.table,
             penAlloc.bo, accAlloc.bo, gpfAlloc.bo,
             penAlloc.allocatedAt, accAlloc.allocatedAt, gpfAlloc.allocatedAt,
@@ -138,12 +171,18 @@ router.post('/register', async (req, res) => {
           ]
         );
 
-        const category = servicesArr[0].charAt(0).toUpperCase() + servicesArr[0].slice(1).toLowerCase();
+        const category = formatCategory(primaryService);
         await conn.query(
           `INSERT IGNORE INTO tokens (token_number, category, status, allocated_table, remarks, submitted_on)
            VALUES (?, ?, ?, ?, ?, NOW())`,
           [normalizedTokenNo, category, overallStatus, penAlloc.table || accAlloc.table || gpfAlloc.table || null, '']
         );
+
+        try {
+          await ensureDdoMasterSaved(conn, { psa_ddo, psa_ddo_code, address });
+        } catch (ddoErr) {
+          console.error('Error syncing ddo_master on existing token:', ddoErr);
+        }
 
         try {
           await ensurePensionCaseExists(conn, {
@@ -183,26 +222,34 @@ router.post('/register', async (req, res) => {
       const svcPension = wantsPension ? 'Pending' : null;
       const svcAccounts = wantsAccounts ? 'Pending' : null;
       const svcGpf = wantsGpf ? 'Pending' : null;
+      const svcWorkshop = wantsWorkshop ? 'Completed' : null;
+      const overallStatus = computeOverallStatus(svcPension, svcAccounts, svcGpf, svcWorkshop);
 
       await conn.query(
         `INSERT INTO details (
           TOKEN_NO, PSA_NAME, PSA_CODE, ADDRESS, REPRESENTATIVE_NAME, MOBILE, EMAIL,
-          SERVICE_PENSION, SERVICE_ACCOUNTS, SERVICE_GPF, STATUS,
+          SERVICE_PENSION, SERVICE_ACCOUNTS, SERVICE_GPF, SERVICE_WORKSHOP, STATUS,
           PNSNR_NAME, PNSNR_DESIGNATION, DEPTT, SECN, CHG, APP_NO, FILE_ID, RETURN_DATE, PNSN_CLASS, CASE_STATUS
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Pending', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           newToken, psa_ddo, psa_ddo_code || null, address || null, rep_name, String(mobile).trim(), email,
-          svcPension, svcAccounts, svcGpf,
+          svcPension, svcAccounts, svcGpf, svcWorkshop, overallStatus,
           pnsnr_name || null, pnsnr_designation || null, deptt || null, secn || null, chg || null,
           app_no || null, file_id || null, return_date || null, pnsn_class || null, case_status || 'RETURN'
         ]
       );
 
-      const category = servicesArr[0].charAt(0).toUpperCase() + servicesArr[0].slice(1).toLowerCase();
+      const category = formatCategory(primaryService);
       await conn.query(
-        `INSERT INTO tokens (token_number, category, status, submitted_on) VALUES (?, ?, 'Pending', NOW())`,
-        [newToken, category]
+        `INSERT INTO tokens (token_number, category, status, submitted_on) VALUES (?, ?, ?, NOW())`,
+        [newToken, category, overallStatus]
       );
+
+      try {
+        await ensureDdoMasterSaved(conn, { psa_ddo, psa_ddo_code, address });
+      } catch (ddoErr) {
+        console.error('Error syncing ddo_master on new token:', ddoErr);
+      }
 
       try {
         await ensurePensionCaseExists(conn, {
@@ -296,13 +343,71 @@ router.post('/login', async (req, res) => {
   }
 });
 
-// 3. GET DDO/PSA LIST
+// 3. GET DDO/PSA LIST (merged with latest saved addresses/custom DDOs from details)
 router.get('/ddos', async (req, res) => {
   try {
-    const [rows] = await db.query(
-      'SELECT DISTINCT PSA_NAME, PSA_CODE, ADDRESS FROM ddo_master ORDER BY PSA_NAME ASC'
+    const [masterRows] = await db.query(
+      'SELECT PSA_NAME, PSA_CODE, ADDRESS FROM ddo_master ORDER BY PSA_NAME ASC'
     );
-    return res.json(rows);
+    const [detailRows] = await db.query(
+      `SELECT PSA_NAME, PSA_CODE, ADDRESS
+       FROM details
+       WHERE (PSA_NAME IS NOT NULL AND TRIM(PSA_NAME) != '')
+          OR (PSA_CODE IS NOT NULL AND TRIM(PSA_CODE) != '')
+       ORDER BY id DESC`
+    );
+
+    const ddoMap = new Map();
+    const makeKey = (name, code) => {
+      const c = (code || '').trim().toUpperCase();
+      if (c) return `CODE:${c}`;
+      return `NAME:${(name || '').trim().toUpperCase()}`;
+    };
+
+    for (const r of masterRows) {
+      const key = makeKey(r.PSA_NAME, r.PSA_CODE);
+      ddoMap.set(key, {
+        PSA_NAME: (r.PSA_NAME || '').trim(),
+        PSA_CODE: (r.PSA_CODE || '').trim(),
+        ADDRESS: (r.ADDRESS || '').trim()
+      });
+    }
+
+    // detailRows are ordered newest-first; prefer newest non-empty saved address and include custom DDOs added via registration
+    const seenDetailAddress = new Set();
+    for (const r of detailRows) {
+      const name = (r.PSA_NAME || '').trim();
+      const code = (r.PSA_CODE || '').trim().toUpperCase();
+      const addr = (r.ADDRESS || '').trim();
+      if (!name && !code) continue;
+
+      let key = makeKey(name, code);
+      if (!ddoMap.has(key) && name) {
+        const nameKey = `NAME:${name.toUpperCase()}`;
+        if (ddoMap.has(nameKey)) key = nameKey;
+      }
+
+      if (ddoMap.has(key)) {
+        const existing = ddoMap.get(key);
+        if (!seenDetailAddress.has(key) && addr) {
+          existing.ADDRESS = addr;
+          seenDetailAddress.add(key);
+        }
+        if (!existing.PSA_CODE && code) existing.PSA_CODE = code;
+      } else {
+        ddoMap.set(key, {
+          PSA_NAME: name || code,
+          PSA_CODE: code,
+          ADDRESS: addr
+        });
+        if (addr) seenDetailAddress.add(key);
+      }
+    }
+
+    const merged = Array.from(ddoMap.values()).sort((a, b) =>
+      (a.PSA_NAME || '').localeCompare(b.PSA_NAME || '')
+    );
+    return res.json(merged);
   } catch (err) {
     console.error('Error fetching DDOS list:', err);
     return res.status(500).json({ error: 'Database error' });
